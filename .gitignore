@@ -1,0 +1,35 @@
+# Binaries
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Environment variables
+.env
+
+# Engine runtime snapshot (regenerated every 3s while the engine runs)
+snapshot.json
+
+# Go workspace & vendor
+vendor/
+go.work
+go.work.sum
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Temporary files
+tmp/
+scratch/
+
+# Node & Next.js
+node_modules/
+frontend/node_modules/
+frontend/.next/
