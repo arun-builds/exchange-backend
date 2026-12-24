@@ -96,12 +96,10 @@ func (p *Processor) handleTradeAdded(ctx context.Context, raw json.RawMessage) e
 		return nil
 	}
 
-	err = p.db.Queries.InsertTradePrice(ctx, sqlcdb.InsertTradePriceParams{
+	return p.db.Queries.InsertTradePrice(ctx, sqlcdb.InsertTradePriceParams{
 		Time:   pgtype.Timestamptz{Time: time.UnixMilli(data.Timestamp).UTC(), Valid: true},
 		Price:  pgtype.Float8{Float64: price, Valid: true},
 		Volume: pgtype.Float8{Float64: quantity, Valid: true},
 		Market: pgtype.Text{String: data.Market, Valid: data.Market != ""},
 	})
-	tradeWrites.WithLabelValues(resultLabel(err)).Inc()
-	return err
 }

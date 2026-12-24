@@ -8,8 +8,6 @@ import (
 	"net/http"
 
 	"github.com/gorilla/websocket"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -35,12 +33,6 @@ func New(addr string, redisClient *goredis.Client) *Server {
 	mux.HandleFunc("/", s.handleWS)
 	mux.HandleFunc("/ws", s.handleWS)
 	mux.HandleFunc("/health", handleHealth)
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-		Name: "exchange_ws_connections",
-		Help: "Currently connected WebSocket clients.",
-	}, func() float64 { return float64(s.clientMgr.Count()) }))
-	mux.Handle("/metrics", promhttp.HandlerFor(prometheus.Gatherers{prometheus.DefaultGatherer, registry}, promhttp.HandlerOpts{}))
 	s.httpServer = &http.Server{Addr: addr, Handler: mux}
 	return s
 }

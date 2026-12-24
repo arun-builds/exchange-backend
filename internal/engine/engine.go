@@ -9,7 +9,6 @@ import (
 	"log"
 	"maps"
 	"slices"
-	"time"
 )
 
 // Engine is the in-memory matching engine. It owns all orderbooks and user
@@ -28,7 +27,6 @@ func New(rm *RedisManager) *Engine {
 	}
 	e.orderbooks = []*Orderbook{NewOrderbook("TATA", nil, nil, 0, 0)}
 	e.setBaseBalances()
-	publishBookSize(e.orderbooks[0])
 	return e
 }
 
@@ -39,9 +37,8 @@ func NewFromSnapshot(rm *RedisManager, snap Snapshot) *Engine {
 		balances: make(map[string]UserBalance),
 	}
 	for _, ob := range snap.Orderbooks {
-		book := NewOrderbook(ob.BaseAsset, slices.Clone(ob.Bids), slices.Clone(ob.Asks), ob.LastTradeID, ob.CurrentPrice)
-		e.orderbooks = append(e.orderbooks, book)
-		publishBookSize(book)
+		e.orderbooks = append(e.orderbooks,
+			NewOrderbook(ob.BaseAsset, slices.Clone(ob.Bids), slices.Clone(ob.Asks), ob.LastTradeID, ob.CurrentPrice))
 	}
 	for userID, balance := range snap.Balances {
 		e.balances[userID] = maps.Clone(balance)
@@ -53,25 +50,21 @@ func NewFromSnapshot(rm *RedisManager, snap Snapshot) *Engine {
 func (e *Engine) Process(ctx context.Context, env Envelope) {
 	clientID := env.ClientID
 	msg := env.Message
-	defer observeCommand(msg.Type, time.Now())
 
 	switch msg.Type {
 	case MsgCreateOrder:
 		var data CreateOrderData
 		if err := json.Unmarshal(msg.Data, &data); err != nil {
-			orderRequests.WithLabelValues("create", "rejected").Inc()
 			log.Printf("[engine] CREATE_ORDER decode error: %v", err)
 			e.replyError(ctx, clientID, "invalid order request")
 			return
 		}
 		result, err := e.createOrder(ctx, data.Market, data.Price, data.Quantity, data.Side, data.UserID)
 		if err != nil {
-			orderRequests.WithLabelValues("create", "rejected").Inc()
 			log.Printf("[engine] CREATE_ORDER error: %v", err)
 			e.replyError(ctx, clientID, err.Error())
 			return
 		}
-		orderRequests.WithLabelValues("create", "accepted").Inc()
 		e.redis.SendToAPI(ctx, clientID, ToAPIMessage{
 			Type: "ORDER_PLACED",
 			Payload: OrderPlacedPayload{
@@ -84,18 +77,14 @@ func (e *Engine) Process(ctx context.Context, env Envelope) {
 	case MsgCancelOrder:
 		var data CancelOrderData
 		if err := json.Unmarshal(msg.Data, &data); err != nil {
-			orderRequests.WithLabelValues("cancel", "rejected").Inc()
 			log.Printf("[engine] CANCEL_ORDER decode error: %v", err)
 			e.replyError(ctx, clientID, "invalid cancel request")
 			return
 		}
 		if err := e.cancelOrder(ctx, data.OrderID, data.Market, clientID); err != nil {
-			orderRequests.WithLabelValues("cancel", "rejected").Inc()
 			log.Printf("[engine] CANCEL_ORDER error: %v", err)
 			e.replyError(ctx, clientID, err.Error())
-			return
 		}
-		orderRequests.WithLabelValues("cancel", "accepted").Inc()
 
 	case MsgGetOpenOrders:
 		var data GetOpenOrdersData
