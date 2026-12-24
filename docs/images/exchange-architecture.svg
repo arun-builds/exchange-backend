@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="528" viewBox="0 0 960 528" role="img" aria-labelledby="title description">
+  <title id="title">Exchange architecture</title>
+  <desc id="description">Clients submit orders to the HTTP API. Redis queues commands for the matching engine and returns replies to the API. The engine publishes market events for the WebSocket gateway and queues fills for the worker that writes to TimescaleDB.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, -apple-system, sans-serif; fill: #17263b; }
+      .title { font-size: 24px; font-weight: 700; }
+      .section { font-size: 14px; font-weight: 700; fill: #475569; }
+      .name { font-size: 17px; font-weight: 700; }
+      .detail { font-size: 14px; fill: #45566d; }
+      .edge-label { font-size: 13px; fill: #45566d; }
+      .node { stroke-width: 1.5; }
+      .client { fill: #fff; stroke: #cbd5e1; }
+      .service { fill: #eaf2ff; stroke: #a8bff0; }
+      .transport { fill: #f4edff; stroke: #cbb5eb; }
+      .storage { fill: #e4f7ef; stroke: #9dceb6; }
+      .edge { fill: none; stroke: #64748b; stroke-width: 1.75; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="526" rx="20" fill="#f8fafc" stroke="#d5deea"/>
+  <text class="title" x="36" y="47">Exchange architecture</text>
+  <text class="section" x="36" y="91">Order requests</text>
+
+  <path class="edge" d="M175 161H232"/>
+  <text class="edge-label" x="203" y="150" text-anchor="middle">HTTP</text>
+  <path class="edge" d="M391 161H450"/>
+  <text class="edge-label" x="420" y="150" text-anchor="middle">LPUSH</text>
+  <path class="edge" d="M629 161H688"/>
+  <text class="edge-label" x="658" y="150" text-anchor="middle">BRPOP</text>
+  <path class="edge" d="M806 124V91H312V124" stroke-dasharray="6 4"/>
+  <text class="edge-label" x="560" y="80" text-anchor="middle">Reply via Redis pub/sub on the clientId channel</text>
+
+  <rect class="node client" x="36" y="124" width="139" height="74" rx="12"/>
+  <text class="name" x="53" y="154">Clients</text>
+  <text class="detail" x="53" y="176">Apps and bots</text>
+
+  <rect class="node service" x="232" y="124" width="159" height="74" rx="12"/>
+  <text class="name" x="249" y="154">HTTP API</text>
+  <text class="detail" x="249" y="176">Port 8080</text>
+
+  <rect class="node transport" x="450" y="124" width="179" height="74" rx="12"/>
+  <text class="name" x="467" y="154">Redis command list</text>
+  <text class="detail" x="467" y="176">messages</text>
+
+  <rect class="node service" x="688" y="124" width="236" height="74" rx="12"/>
+  <text class="name" x="705" y="154">Matching engine</text>
+  <text class="detail" x="705" y="176">Order book and balances</text>
+
+  <path class="edge" d="M806 198V295H629"/>
+  <path class="edge" d="M806 295V433H629"/>
+  <text class="edge-label" x="715" y="283" text-anchor="middle">PUBLISH</text>
+  <text class="edge-label" x="715" y="421" text-anchor="middle">LPUSH</text>
+
+  <text class="section" x="36" y="241">Live market data</text>
+  <path class="edge" d="M450 295H414"/>
+  <path class="edge" d="M219 295H175"/>
+  <rect class="node client" x="36" y="258" width="139" height="74" rx="12"/>
+  <text class="name" x="53" y="288">Subscribers</text>
+  <text class="detail" x="53" y="310">Trade and depth</text>
+  <rect class="node service" x="219" y="258" width="195" height="74" rx="12"/>
+  <text class="name" x="236" y="288">WebSocket gateway</text>
+  <text class="detail" x="236" y="310">Port 3001</text>
+  <rect class="node transport" x="450" y="258" width="179" height="74" rx="12"/>
+  <text class="name" x="467" y="288">Redis pub/sub</text>
+  <text class="detail" x="467" y="310">trade@ and depth@</text>
+
+  <text class="section" x="36" y="379">Trade persistence</text>
+  <path class="edge" d="M450 433H414"/>
+  <path class="edge" d="M219 433H175"/>
+  <rect class="node storage" x="36" y="396" width="139" height="74" rx="12"/>
+  <text class="name" x="53" y="426">TimescaleDB</text>
+  <text class="detail" x="53" y="448">Trades and klines</text>
+  <rect class="node service" x="219" y="396" width="195" height="74" rx="12"/>
+  <text class="name" x="236" y="426">Persistence worker</text>
+  <text class="detail" x="236" y="448">Trade and kline updates</text>
+  <rect class="node transport" x="450" y="396" width="179" height="74" rx="12"/>
+  <text class="name" x="467" y="426">Redis event list</text>
+  <text class="detail" x="467" y="448">db_processor</text>
+</svg>

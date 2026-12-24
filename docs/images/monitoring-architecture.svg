@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="322" viewBox="0 0 960 322" role="img" aria-labelledby="title description">
+  <title id="title">Monitoring architecture</title>
+  <desc id="description">Prometheus scrapes the metrics endpoints of the API, WebSocket gateway, matching engine, and persistence worker every five seconds. Grafana queries Prometheus to render the Exchange Overview dashboard.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, -apple-system, sans-serif; fill: #17263b; }
+      .title { font-size: 24px; font-weight: 700; }
+      .name { font-size: 18px; font-weight: 700; }
+      .detail { font-size: 15px; fill: #45566d; }
+      .edge-label { font-size: 14px; fill: #45566d; }
+      .edge { fill: none; stroke: #64748b; stroke-width: 1.75; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="320" rx="20" fill="#f8fafc" stroke="#d5deea"/>
+  <text class="title" x="36" y="47">Monitoring architecture</text>
+
+  <rect x="36" y="79" width="284" height="206" rx="12" fill="#eaf2ff" stroke="#a8bff0" stroke-width="1.5"/>
+  <text class="name" x="58" y="112">Exchange metrics endpoints</text>
+  <path d="M58 127H298" stroke="#c1d3f4"/>
+  <text class="detail" x="58" y="152">HTTP API</text>
+  <text class="detail" x="298" y="152" text-anchor="end">8080</text>
+  <text class="detail" x="58" y="183">WebSocket gateway</text>
+  <text class="detail" x="298" y="183" text-anchor="end">3001</text>
+  <text class="detail" x="58" y="214">Matching engine</text>
+  <text class="detail" x="298" y="214" text-anchor="end">9101</text>
+  <text class="detail" x="58" y="245">Persistence worker</text>
+  <text class="detail" x="298" y="245" text-anchor="end">9102</text>
+
+  <path class="edge" d="M446 182H320"/>
+  <text class="edge-label" x="383" y="166" text-anchor="middle">Scrape /metrics</text>
+  <text class="edge-label" x="383" y="205" text-anchor="middle">Every 5 seconds</text>
+
+  <rect x="446" y="132" width="166" height="100" rx="12" fill="#fff1e7" stroke="#eabb9d" stroke-width="1.5"/>
+  <text class="name" x="465" y="171">Prometheus</text>
+  <text class="detail" x="465" y="197">Time-series store</text>
+
+  <path class="edge" d="M728 182H612"/>
+  <text class="edge-label" x="670" y="166" text-anchor="middle">PromQL</text>
+
+  <rect x="728" y="132" width="196" height="100" rx="12" fill="#fff1e7" stroke="#eabb9d" stroke-width="1.5"/>
+  <text class="name" x="747" y="171">Grafana</text>
+  <text class="detail" x="747" y="197">Exchange Overview</text>
+</svg>

@@ -16,27 +16,11 @@ read and extend.
 
 ## Architecture
 
-```
-                    HTTP                        Redis lists / pub-sub                TimescaleDB
-  Client ───────────────▶ API (:8080) ──LPUSH──▶ messages ──BRPOP──▶ Matching Engine
-                            │                                             │
-                            │◀──────── PUBLISH clientId ──────────────────┘
-                            │                                             │
-                            │                              PUBLISH trade@ / depth@
-                            ▼                                             ▼
-                     WebSocket Gateway (:3001) ◀───────────── Redis pub/sub
-                            ▲
-                            │
-                     Browser / CLI client
+![Exchange architecture showing order requests, live market data, and trade persistence](docs/images/exchange-architecture.svg)
 
-  Matching Engine ──LPUSH db_processor──▶ Persistence Worker ──INSERT──▶ trade_prices
-                                                          │
-                                                          └──REFRESH──▶ klines_1m / 1h / 1w
-```
-
-Each service is a separate process and communicates only through Redis and
-TimescaleDB. This keeps the hot matching path in memory while allowing
-persistence and fan-out to scale independently.
+The matching engine keeps the order book and balances in memory. Redis carries
+commands, replies, and events between the services. TimescaleDB stores trades
+and serves candlesticks.
 
 ### Services
 
@@ -51,12 +35,12 @@ persistence and fan-out to scale independently.
 
 ### Data flow
 
-1. `POST /api/v1/order` enqueues a command on the Redis `messages` list and
-   subscribes to a unique `clientId` reply channel.
+1. For `POST /api/v1/order`, the API subscribes to a unique `clientId` reply
+   channel and then enqueues the command on the Redis `messages` list.
 2. The matching engine blocks on `messages`, matches the order against its
    in-memory book, updates balances, and publishes the reply on `clientId`.
-3. Fills are pushed to the `db_processor` list for persistence and published on
-   `trade@<market>` / `depth@<market>` for WebSocket subscribers.
+3. The engine queues fills on `db_processor` for persistence and publishes
+   trade and depth updates for WebSocket subscribers.
 4. The persistence worker writes trade prints to `trade_prices`; the view
    refresher periodically rebuilds the `klines_*` materialized views.
 
@@ -176,6 +160,8 @@ make run-mm
 ---
 
 ## Metrics and dashboards
+
+![Prometheus scraping the four exchange services and Grafana querying Prometheus](docs/images/monitoring-architecture.svg)
 
 `make up` starts [Prometheus](http://localhost:9090/targets) and
 [Grafana](http://localhost:3000/d/exchange-overview/exchange-overview). After
