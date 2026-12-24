@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"exchange/internal/config"
-	internalRedis "exchange/internal/redis"
+	"exchange/internal/redis"
 	"exchange/internal/ws"
 )
 
-// main is the entrypoint for the WebSocket gateway process.
+// The ws service is a WebSocket gateway that forwards Redis pub/sub streams
+// (trades, depth) to subscribed browser clients.
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -23,30 +24,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Connect to Redis (used for pub/sub channel forwarding).
-	redisURL := cfg.RedisURL
-	log.Printf("[ws] connecting to Redis at %s...", redisURL)
-	rc, err := internalRedis.Connect(ctx, redisURL)
+	rc, err := redis.Connect(ctx, cfg.RedisURL)
 	if err != nil {
-		log.Fatalf("[ws] Redis connect failed: %v", err)
+		log.Fatalf("[ws] redis connect failed: %v", err)
 	}
 	defer func() { _ = rc.Close() }()
-	log.Println("[ws] connected to Redis")
 
-	// Default WS port is 3001; override via WS_PORT env var.
-	wsPort := os.Getenv("WS_PORT")
-	if wsPort == "" {
-		wsPort = "3001"
-	}
-	addr := ":" + wsPort
+	server := ws.New(":"+cfg.WSPort, rc.Client)
 
-	server := ws.New(addr, rc.Client)
-
-	// Run in a goroutine so we can wait for SIGTERM.
 	errCh := make(chan error, 1)
-	go func() {
-		errCh <- server.Run()
-	}()
+	go func() { errCh <- server.Run() }()
 
 	select {
 	case <-ctx.Done():

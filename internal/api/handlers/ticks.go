@@ -12,6 +12,12 @@ import (
 	sqlcdb "exchange/internal/database/sqlc"
 )
 
+const (
+	defaultTickLimit = 50
+	tickerTTL        = 24 * time.Hour
+	tickerKeyPrefix  = "ticker:"
+)
+
 // InsertTickRequest is the payload for POST /api/v1/ticks.
 type InsertTickRequest struct {
 	Symbol string  `json:"symbol"`
@@ -20,9 +26,8 @@ type InsertTickRequest struct {
 	Time   *string `json:"time"`
 }
 
-// HandleInsertTick handles POST /api/v1/ticks.
-// Persists the tick to TimescaleDB, then caches the latest ticker
-// and publishes to the market feed via Redis (when available).
+// HandleInsertTick persists a tick to TimescaleDB, caches the latest ticker in
+// Redis, and publishes it on the market feed.
 func (h *Handler) HandleInsertTick(c *gin.Context) {
 	if h.DB == nil {
 		WriteError(c, http.StatusServiceUnavailable, "database unavailable")
@@ -37,43 +42,38 @@ func (h *Handler) HandleInsertTick(c *gin.Context) {
 
 	ctx := c.Request.Context()
 
-	var tickTime time.Time
+	tickTime := time.Now().UTC()
 	if req.Time != nil && *req.Time != "" {
-		t, err := time.Parse(time.RFC3339, *req.Time)
+		parsed, err := time.Parse(time.RFC3339, *req.Time)
 		if err != nil {
 			WriteError(c, http.StatusBadRequest, "invalid time format, expected RFC3339")
 			return
 		}
-		tickTime = t
-	} else {
-		tickTime = time.Now().UTC()
+		tickTime = parsed
 	}
 
-	var priceNumeric pgtype.Numeric
-	if err := priceNumeric.Scan(fmt.Sprintf("%.8f", req.Price)); err != nil {
+	price, err := numericFromFloat(req.Price)
+	if err != nil {
 		WriteError(c, http.StatusBadRequest, "invalid price value")
 		return
 	}
-
-	var volumeNumeric pgtype.Numeric
-	if err := volumeNumeric.Scan(fmt.Sprintf("%.8f", req.Volume)); err != nil {
+	volume, err := numericFromFloat(req.Volume)
+	if err != nil {
 		WriteError(c, http.StatusBadRequest, "invalid volume value")
 		return
 	}
 
-	// Persist to TimescaleDB
-	err := h.DB.Queries.InsertMarketTick(ctx, sqlcdb.InsertMarketTickParams{
+	if err := h.DB.Queries.InsertMarketTick(ctx, sqlcdb.InsertMarketTickParams{
 		Time:   pgtype.Timestamptz{Time: tickTime, Valid: true},
 		Symbol: req.Symbol,
-		Price:  priceNumeric,
-		Volume: volumeNumeric,
-	})
-	if err != nil {
+		Price:  price,
+		Volume: volume,
+	}); err != nil {
 		WriteError(c, http.StatusInternalServerError, fmt.Sprintf("failed to insert market tick: %v", err))
 		return
 	}
 
-	// Cache latest price and publish to Redis if available
+	cached := false
 	if h.Redis != nil && h.Redis.Client != nil {
 		payload, _ := json.Marshal(gin.H{
 			"symbol": req.Symbol,
@@ -81,9 +81,7 @@ func (h *Handler) HandleInsertTick(c *gin.Context) {
 			"volume": req.Volume,
 			"time":   tickTime,
 		})
-		// Cache ticker with 24-hour expiration
-		_ = h.Redis.Client.Set(ctx, "ticker:"+req.Symbol, payload, 24*time.Hour).Err()
-		// Publish to market tick feed channel
+		cached = h.Redis.Client.Set(ctx, tickerKeyPrefix+req.Symbol, payload, tickerTTL).Err() == nil
 		_ = h.Redis.Client.Publish(ctx, "market:ticks", payload).Err()
 	}
 
@@ -91,11 +89,11 @@ func (h *Handler) HandleInsertTick(c *gin.Context) {
 		"message": "tick inserted",
 		"symbol":  req.Symbol,
 		"time":    tickTime,
-		"cached":  h.Redis != nil,
+		"cached":  cached,
 	})
 }
 
-// HandleGetTicks handles GET /api/v1/ticks?symbol=BTC-USD.
+// HandleGetTicks returns recent ticks for a symbol.
 func (h *Handler) HandleGetTicks(c *gin.Context) {
 	if h.DB == nil {
 		WriteError(c, http.StatusServiceUnavailable, "database unavailable")
@@ -108,10 +106,9 @@ func (h *Handler) HandleGetTicks(c *gin.Context) {
 		return
 	}
 
-	limit := int32(50)
 	ticks, err := h.DB.Queries.GetLatestTicks(c.Request.Context(), sqlcdb.GetLatestTicksParams{
 		Symbol: symbol,
-		Limit:  limit,
+		Limit:  defaultTickLimit,
 	})
 	if err != nil {
 		WriteError(c, http.StatusInternalServerError, fmt.Sprintf("failed to get ticks: %v", err))
@@ -125,30 +122,8 @@ func (h *Handler) HandleGetTicks(c *gin.Context) {
 	})
 }
 
-// HandleGetCachedTicker handles GET /api/v1/ticker?symbol=BTC-USD.
-func (h *Handler) HandleGetCachedTicker(c *gin.Context) {
-	if h.Redis == nil || h.Redis.Client == nil {
-		WriteError(c, http.StatusServiceUnavailable, "redis cache unavailable")
-		return
-	}
-
-	symbol := c.Query("symbol")
-	if symbol == "" {
-		WriteError(c, http.StatusBadRequest, "symbol query parameter is required")
-		return
-	}
-
-	val, err := h.Redis.Client.Get(c.Request.Context(), "ticker:"+symbol).Result()
-	if err != nil {
-		WriteError(c, http.StatusNotFound, fmt.Sprintf("ticker not found in cache for symbol: %s", symbol))
-		return
-	}
-
-	var data map[string]any
-	if err := json.Unmarshal([]byte(val), &data); err != nil {
-		WriteError(c, http.StatusInternalServerError, "failed to decode cached ticker")
-		return
-	}
-
-	WriteJSON(c, http.StatusOK, data)
+func numericFromFloat(value float64) (pgtype.Numeric, error) {
+	var numeric pgtype.Numeric
+	err := numeric.Scan(fmt.Sprintf("%.8f", value))
+	return numeric, err
 }

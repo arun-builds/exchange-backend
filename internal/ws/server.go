@@ -1,3 +1,5 @@
+// Package ws implements the WebSocket gateway that fans Redis pub/sub streams
+// out to subscribed clients.
 package ws
 
 import (
@@ -9,53 +11,35 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// upgrader promotes HTTP connections to WebSocket.
-// CheckOrigin accepts all origins.
+// upgrader promotes HTTP connections to WebSocket. Origin checks are left to
+// the deployment's reverse proxy.
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
 	CheckOrigin:     func(_ *http.Request) bool { return true },
 }
 
-// Server is the WebSocket gateway.
-// It wires UserManager ↔ SubscriptionManager and serves WebSocket connections.
+// Server is the WebSocket gateway. It fans out Redis pub/sub messages to
+// subscribed clients.
 type Server struct {
-	addr       string
-	userMgr    *UserManager
-	subMgr     *SubscriptionManager
+	clientMgr  *ClientManager
 	httpServer *http.Server
 }
 
-// New constructs a fully-wired WS Server backed by the provided Redis client.
+// New constructs a fully-wired WebSocket server backed by the given Redis client.
 func New(addr string, redisClient *goredis.Client) *Server {
-	return NewServer(addr, redisClient)
-}
-
-// NewServer constructs a fully-wired WS Server backed by the provided Redis client.
-func NewServer(addr string, redisClient *goredis.Client) *Server {
-	subMgr := NewSubscriptionManager(redisClient)
-	userMgr := NewUserManager(subMgr) // also sets subMgr.userMgr
-	return &Server{addr: addr, userMgr: userMgr, subMgr: subMgr}
-}
-
-// Run starts the HTTP server and blocks until it exits.
-func (s *Server) Run() error {
+	s := &Server{clientMgr: NewClientManager(NewSubscriptionManager(redisClient))}
 	mux := http.NewServeMux()
-	// Accept WebSocket connections on both "/" and "/ws" (frontend connects to root ws://localhost:3001)
 	mux.HandleFunc("/", s.handleWS)
 	mux.HandleFunc("/ws", s.handleWS)
-	// Expose a health endpoint.
-	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
+	mux.HandleFunc("/health", handleHealth)
+	s.httpServer = &http.Server{Addr: addr, Handler: mux}
+	return s
+}
 
-	s.httpServer = &http.Server{
-		Addr:    s.addr,
-		Handler: mux,
-	}
-
-	log.Printf("[ws] listening on %s", s.addr)
+// Run starts the HTTP server and blocks until it stops.
+func (s *Server) Run() error {
+	log.Printf("[ws] listening on %s", s.httpServer.Addr)
 	if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -64,15 +48,12 @@ func (s *Server) Run() error {
 
 // Shutdown gracefully shuts down the HTTP server.
 func (s *Server) Shutdown(ctx context.Context) error {
-	if s.httpServer != nil {
-		return s.httpServer.Shutdown(ctx)
-	}
-	return nil
+	s.clientMgr.closeAll()
+	return s.httpServer.Shutdown(ctx)
 }
 
-// handleWS upgrades an HTTP connection to WebSocket and registers the user.
+// handleWS upgrades an HTTP connection and registers the client.
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	// Only handle root or /ws paths; return 404 for any other unrecognized HTTP path.
 	if r.URL.Path != "/" && r.URL.Path != "/ws" {
 		http.NotFound(w, r)
 		return
@@ -84,10 +65,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u := s.userMgr.AddUser(conn)
-	if u == nil {
+	c := s.clientMgr.Add(conn)
+	if c == nil {
 		_ = conn.Close()
 		return
 	}
-	log.Printf("[ws] new connection: %s (total=%d)", u.ID(), s.userMgr.ConnectedCount())
+	log.Printf("[ws] client connected: %s (total=%d)", c.ID(), s.clientMgr.Count())
+}
+
+func handleHealth(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
 }

@@ -1,8 +1,8 @@
-package engine
+package engineclient
 
 import "encoding/json"
 
-// Message types sent from the API to the engine.
+// Command types sent from the API to the matching engine.
 const (
 	CreateOrder   = "CREATE_ORDER"
 	CancelOrder   = "CANCEL_ORDER"
@@ -11,7 +11,7 @@ const (
 	GetDepth      = "GET_DEPTH"
 )
 
-// MsgError is the engine's failure reply. Handlers map it to HTTP 400.
+// MsgError is the engine's failure reply type.
 const MsgError = "ERROR"
 
 // ErrorPayload carries the failure reason.
@@ -19,28 +19,25 @@ type ErrorPayload struct {
 	Message string `json:"message"`
 }
 
-// MessageToEngine is the payload pushed onto the "messages" Redis list,
-// wrapped in an Envelope that carries the reply channel (clientId).
-type MessageToEngine struct {
+// Request is the command payload pushed onto the "messages" Redis list.
+type Request struct {
 	Type string `json:"type"`
 	Data any    `json:"data"`
 }
 
-// Envelope wraps a MessageToEngine with the clientId the engine
-// publishes the response to: { clientId, message }.
+// Envelope wraps a Request with the clientId channel used for the reply.
 type Envelope struct {
-	ClientID string          `json:"clientId"`
-	Message  MessageToEngine `json:"message"`
+	ClientID string  `json:"clientId"`
+	Message  Request `json:"message"`
 }
 
-// MessageFromEngine is what the engine publishes back on the clientId
-// channel. Only the Payload is forwarded to the HTTP client.
-type MessageFromEngine struct {
+// Response is what the engine publishes on the clientId channel.
+type Response struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`
 }
 
-// --- Typed request payloads ---
+// Typed request payloads.
 
 type CreateOrderData struct {
 	Market   string `json:"market"`

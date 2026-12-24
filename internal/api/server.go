@@ -1,3 +1,5 @@
+// Package api wires the HTTP layer: routing, middleware, handlers, and server
+// lifecycle.
 package api
 
 import (
@@ -19,18 +21,15 @@ import (
 	"exchange/internal/redis"
 )
 
-// Server wires config, dependencies, routing, and HTTP lifecycle together.
+// Server wires configuration, dependencies, routing, and HTTP lifecycle.
 type Server struct {
-	cfg   *config.Config
-	db    *database.DB
-	redis *redis.RedisClient
+	cfg    *config.Config
+	router *gin.Engine
 
-	handler    *handlers.Handler
-	router     *gin.Engine
 	httpServer *http.Server
 }
 
-// New builds a Server and registers all routes on a gin engine.
+// New builds a Server and registers all routes.
 func New(cfg *config.Config, db *database.DB, redisClient *redis.RedisClient) *Server {
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -38,16 +37,11 @@ func New(cfg *config.Config, db *database.DB, redisClient *redis.RedisClient) *S
 
 	router := gin.New()
 	router.Use(gin.Logger(), gin.Recovery(), corsMiddleware())
-
-	h := handlers.New(cfg, db, redisClient)
-	routes.Register(router, h)
+	routes.Register(router, handlers.New(cfg, db, redisClient))
 
 	return &Server{
-		cfg:     cfg,
-		db:      db,
-		redis:   redisClient,
-		handler: h,
-		router:  router,
+		cfg:    cfg,
+		router: router,
 		httpServer: &http.Server{
 			Addr:         ":" + cfg.AppPort,
 			Handler:      router,
@@ -58,59 +52,41 @@ func New(cfg *config.Config, db *database.DB, redisClient *redis.RedisClient) *S
 	}
 }
 
-// corsMiddleware is permissive CORS (all origins).
-func corsMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization")
-		if c.Request.Method == http.MethodOptions {
-			c.AbortWithStatus(http.StatusNoContent)
-			return
-		}
-		c.Next()
-	}
-}
-
-// Handler exposes the underlying http.Handler (useful for tests).
-func (s *Server) Handler() http.Handler {
-	return s.router
-}
-
 // Router exposes the gin engine (useful for tests and extensions).
 func (s *Server) Router() *gin.Engine {
 	return s.router
 }
 
-// Run starts the HTTP server and blocks until a shutdown signal
-// or server error occurs, then shuts down gracefully.
+// Run starts the HTTP server and blocks until a shutdown signal or server
+// error occurs, then shuts down gracefully.
 func (s *Server) Run() {
 	serverErrors := make(chan error, 1)
 
 	go func() {
-		log.Printf("Exchange API server listening on :%s", s.cfg.AppPort)
+		log.Printf("[api] listening on :%s", s.cfg.AppPort)
 		serverErrors <- s.httpServer.ListenAndServe()
 	}()
 
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(shutdown)
 
 	select {
 	case err := <-serverErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("Server error: %v", err)
+			log.Fatalf("[api] server error: %v", err)
 		}
 	case sig := <-shutdown:
-		log.Printf("Shutdown signal %v received, shutting down gracefully...", sig)
+		log.Printf("[api] shutdown signal %v received", sig)
 
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer shutdownCancel()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
 		if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
-			log.Printf("Graceful shutdown failed: %v, forcing close", err)
+			log.Printf("[api] graceful shutdown failed: %v", err)
 			_ = s.httpServer.Close()
 		}
 	}
 
-	log.Println("Server stopped")
+	log.Println("[api] stopped")
 }

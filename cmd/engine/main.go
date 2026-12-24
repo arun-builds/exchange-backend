@@ -7,16 +7,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"exchange/internal/config"
 	"exchange/internal/engine"
-	internalRedis "exchange/internal/redis"
+	"exchange/internal/redis"
 )
 
-// main is the entrypoint for the matching engine process:
-//   - Optionally restores state from snapshot.json (WITH_SNAPSHOT env var)
-//   - Connects to Redis
-//   - Loops forever, popping messages off the "messages" list and processing them
+// The engine service pops commands off the "messages" Redis list, executes them
+// against the in-memory orderbooks, and publishes the resulting events.
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -26,73 +25,72 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Connect to Redis.
-	log.Printf("[engine] connecting to Redis at %s...", cfg.RedisURL)
-	rc, err := internalRedis.Connect(ctx, cfg.RedisURL)
+	rc, err := redis.Connect(ctx, cfg.RedisURL)
 	if err != nil {
-		log.Fatalf("[engine] Redis connect failed: %v", err)
+		log.Fatalf("[engine] redis connect failed: %v", err)
 	}
 	defer func() { _ = rc.Close() }()
-	log.Println("[engine] connected to Redis")
 
 	rm := engine.NewRedisManager(rc.Client)
-
-	// Optionally restore from snapshot (WITH_SNAPSHOT env var).
-	var eng *engine.Engine
-	if os.Getenv("WITH_SNAPSHOT") != "" {
-		snap, err := engine.LoadSnapshot()
-		if err != nil {
-			log.Printf("[engine] snapshot load error (starting fresh): %v", err)
-		}
-		if snap != nil {
-			log.Println("[engine] restoring from snapshot")
-			eng = engine.NewFromSnapshot(rm, *snap)
-		} else {
-			log.Println("[engine] no snapshot found, starting fresh")
-			eng = engine.New(rm)
-		}
-	} else {
-		eng = engine.New(rm)
-	}
-
-	// Start background snapshot writer (every 3 s).
-	engine.StartSnapshotWorker(eng)
+	eng := newEngine(rm)
+	defer shutdown(eng)
+	snapshots := time.NewTicker(3 * time.Second)
+	defer snapshots.Stop()
 
 	log.Println("[engine] ready — waiting for messages")
-
-	// Main loop: blocking-pop from "messages", dispatch to engine.
-	for {
+	for ctx.Err() == nil {
+		// Snapshot between commands so matching and capture share one state owner.
 		select {
-		case <-ctx.Done():
-			log.Println("[engine] shutting down")
+		case <-snapshots.C:
 			if err := engine.SaveSnapshot(eng); err != nil {
-				log.Printf("[engine] final snapshot error: %v", err)
+				log.Printf("[engine] snapshot save error: %v", err)
 			}
-			return
 		default:
 		}
 
 		raw, err := rm.PopMessage(ctx)
 		if err != nil {
-			// Context cancelled — exit cleanly.
 			if ctx.Err() != nil {
-				log.Println("[engine] shutting down")
-				_ = engine.SaveSnapshot(eng)
 				return
 			}
-			log.Printf("[engine] PopMessage error: %v", err)
+			log.Printf("[engine] pop message error: %v", err)
 			continue
 		}
 		if raw == "" {
 			continue
 		}
 
-		var env engine.Envelope
-		if err := json.Unmarshal([]byte(raw), &env); err != nil {
-			log.Printf("[engine] bad message (skipping): %v — raw: %s", err, raw)
+		var envelope engine.Envelope
+		if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+			log.Printf("[engine] skipping malformed message: %v — raw: %s", err, raw)
 			continue
 		}
+		eng.Process(ctx, envelope)
+	}
+}
 
-		eng.Process(ctx, env)
+// newEngine restores from snapshot.json when WITH_SNAPSHOT is set.
+func newEngine(rm *engine.RedisManager) *engine.Engine {
+	if os.Getenv("WITH_SNAPSHOT") == "" {
+		return engine.New(rm)
+	}
+
+	snap, err := engine.LoadSnapshot()
+	if err != nil {
+		log.Printf("[engine] snapshot load error (starting fresh): %v", err)
+		return engine.New(rm)
+	}
+	if snap == nil {
+		log.Println("[engine] no snapshot found, starting fresh")
+		return engine.New(rm)
+	}
+	log.Println("[engine] restoring from snapshot")
+	return engine.NewFromSnapshot(rm, *snap)
+}
+
+func shutdown(eng *engine.Engine) {
+	log.Println("[engine] shutting down")
+	if err := engine.SaveSnapshot(eng); err != nil {
+		log.Printf("[engine] final snapshot error: %v", err)
 	}
 }

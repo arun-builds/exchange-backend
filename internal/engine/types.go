@@ -1,5 +1,7 @@
 package engine
 
+import "encoding/json"
+
 // Message types received from the API.
 const (
 	MsgCreateOrder   = "CREATE_ORDER"
@@ -9,33 +11,27 @@ const (
 	MsgGetOpenOrders = "GET_OPEN_ORDERS"
 )
 
-// Message types sent back to the API.
-const (
-	MsgError = "ERROR"
-)
+// MsgError is an error reply sent back to the API.
+const MsgError = "ERROR"
 
-// Message types pushed to the DB processor.
+// Message types pushed to the persistence service.
 const (
 	MsgTradeAdded  = "TRADE_ADDED"
 	MsgOrderUpdate = "ORDER_UPDATE"
 )
 
-// ----- inbound (from API → engine) ----------------------------------------
-
-// Envelope is what the engine pops off the "messages" Redis list.
+// Envelope is the unit popped off the "messages" Redis list.
 type Envelope struct {
 	ClientID string     `json:"clientId"`
-	Message  ApiMessage `json:"message"`
+	Message  APIMessage `json:"message"`
 }
 
-// ApiMessage is the union of all API→engine message shapes.
-// Only Type + RawData are decoded first; Data is re-decoded per type.
-type ApiMessage struct {
-	Type string `json:"type"`
-	Data any    `json:"data"` // decoded lazily in Engine.Process
+// APIMessage is the union of API→engine message shapes.
+type APIMessage struct {
+	Type string          `json:"type"`
+	Data json.RawMessage `json:"data"`
 }
 
-// CreateOrderData is the CREATE_ORDER payload.
 type CreateOrderData struct {
 	Market   string `json:"market"`
 	Price    string `json:"price"`
@@ -44,79 +40,67 @@ type CreateOrderData struct {
 	UserID   string `json:"userId"`
 }
 
-// CancelOrderData is the CANCEL_ORDER payload.
 type CancelOrderData struct {
 	OrderID string `json:"orderId"`
 	Market  string `json:"market"`
 }
 
-// OnRampData is the ON_RAMP payload.
 type OnRampData struct {
 	Amount string `json:"amount"`
 	UserID string `json:"userId"`
 	TxnID  string `json:"txnId"`
 }
 
-// GetDepthData is the GET_DEPTH payload.
 type GetDepthData struct {
 	Market string `json:"market"`
 }
 
-// GetOpenOrdersData is the GET_OPEN_ORDERS payload.
 type GetOpenOrdersData struct {
 	UserID string `json:"userId"`
 	Market string `json:"market"`
 }
 
-// ----- outbound to API (engine → API) -------------------------------------
-
-// ToApiMessage is what the engine publishes on the clientId Redis channel.
-type ToApiMessage struct {
+// ToAPIMessage is published on the per-request clientId Redis channel.
+type ToAPIMessage struct {
 	Type    string `json:"type"`
 	Payload any    `json:"payload"`
 }
 
-// ErrorPayload is the ERROR payload. The API maps it to HTTP 400.
+// ErrorPayload is mapped to HTTP 400 by the API.
 type ErrorPayload struct {
 	Message string `json:"message"`
 }
 
-// OrderPlacedPayload is the ORDER_PLACED payload.
 type OrderPlacedPayload struct {
 	OrderID     string      `json:"orderId"`
 	ExecutedQty float64     `json:"executedQty"`
 	Fills       []FillBrief `json:"fills"`
 }
 
-// FillBrief is the Fill shape returned to the API (no otherUserId exposed).
+// FillBrief is the fill shape returned to the API (counterparty hidden).
 type FillBrief struct {
 	Price   string  `json:"price"`
 	Qty     float64 `json:"qty"`
 	TradeID int64   `json:"tradeId"`
 }
 
-// OrderCancelledPayload is the ORDER_CANCELLED payload.
 type OrderCancelledPayload struct {
 	OrderID      string  `json:"orderId"`
 	ExecutedQty  float64 `json:"executedQty"`
 	RemainingQty float64 `json:"remainingQty"`
 }
 
-// DepthPayload is the DEPTH payload.
 type DepthPayload struct {
 	Bids [][2]string `json:"bids"`
 	Asks [][2]string `json:"asks"`
 }
 
-// ----- outbound to DB processor (engine → db_processor) -------------------
-
-// DbMessage is pushed onto the "db_processor" Redis list.
-type DbMessage struct {
+// DBMessage is pushed onto the "db_processor" Redis list.
+type DBMessage struct {
 	Type string `json:"type"`
 	Data any    `json:"data"`
 }
 
-// TradeAddedData is the TRADE_ADDED payload.
 type TradeAddedData struct {
 	Market        string `json:"market"`
 	ID            string `json:"id"`
@@ -127,7 +111,6 @@ type TradeAddedData struct {
 	Timestamp     int64  `json:"timestamp"`
 }
 
-// OrderUpdateData is the ORDER_UPDATE payload.
 type OrderUpdateData struct {
 	OrderID     string  `json:"orderId"`
 	ExecutedQty float64 `json:"executedQty"`
@@ -137,30 +120,27 @@ type OrderUpdateData struct {
 	Side        string  `json:"side,omitempty"`
 }
 
-// ----- outbound to WS layer (engine → pub/sub channels) -------------------
-
-// WsTradeMessage is a trade event for WS subscribers.
-type WsTradeMessage struct {
+// WebSocket event payloads published by the engine.
+type WSTradeMessage struct {
 	Stream string      `json:"stream"`
-	Data   WsTradeData `json:"data"`
+	Data   WSTradeData `json:"data"`
 }
 
-type WsTradeData struct {
+type WSTradeData struct {
 	E string `json:"e"` // "trade"
-	T int64  `json:"t"` // tradeId
-	M bool   `json:"m"` // isBuyerMaker
+	T int64  `json:"t"` // trade ID
+	M bool   `json:"m"` // is buyer maker
 	P string `json:"p"` // price
-	Q string `json:"q"` // qty
+	Q string `json:"q"` // quantity
 	S string `json:"s"` // symbol / market
 }
 
-// WsDepthMessage is a depth event for WS subscribers.
-type WsDepthMessage struct {
+type WSDepthMessage struct {
 	Stream string      `json:"stream"`
-	Data   WsDepthData `json:"data"`
+	Data   WSDepthData `json:"data"`
 }
 
-type WsDepthData struct {
+type WSDepthData struct {
 	A [][2]string `json:"a"` // asks
 	B [][2]string `json:"b"` // bids
 	E string      `json:"e"` // "depth"

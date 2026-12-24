@@ -1,3 +1,5 @@
+// Package database manages the TimescaleDB connection pool and generated
+// queries.
 package database
 
 import (

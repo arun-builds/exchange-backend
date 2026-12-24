@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -90,21 +91,82 @@ func TestGetDepthSorted(t *testing.T) {
 	}
 }
 
-func TestCancelBidRemovesAndReturnsPrice(t *testing.T) {
+func TestRemoveOrderReturnsRestingOrder(t *testing.T) {
 	ob := &Orderbook{
 		Bids: []Order{
 			{Price: 990, Quantity: 2, OrderID: "x", Filled: 1},
 			{Price: 991, Quantity: 1, OrderID: "y"},
 		},
 	}
-	price, ok := ob.CancelBid(Order{OrderID: "x"})
-	if !ok || price != 990 {
-		t.Fatalf("got price=%v ok=%v, want 990 true", price, ok)
+	order, ok := ob.removeOrder("x")
+	if !ok || order.Price != 990 || order.Filled != 1 {
+		t.Fatalf("removed order = %+v, found = %v", order, ok)
 	}
 	if len(ob.Bids) != 1 || ob.Bids[0].OrderID != "y" {
 		t.Fatalf("remaining bids = %+v, want only y", ob.Bids)
 	}
-	if _, ok := ob.CancelBid(Order{OrderID: "missing"}); ok {
+	if _, ok := ob.removeOrder("missing"); ok {
 		t.Fatal("expected ok=false for unknown order")
+	}
+}
+
+func TestBuyerIsMaker(t *testing.T) {
+	// A sell taker hits a resting bid, so the buyer is the maker.
+	if !buyerIsMaker("sell") {
+		t.Fatal("sell taker should make the buyer the maker")
+	}
+	// A buy taker lifts a resting ask, so the buyer is the taker.
+	if buyerIsMaker("buy") {
+		t.Fatal("buy taker should not be the maker")
+	}
+}
+
+func TestMatchingPriceTimePriority(t *testing.T) {
+	for _, side := range []string{"buy", "sell"} {
+		t.Run(side, func(t *testing.T) {
+			makerSide, bestPrice := "sell", 99.0
+			if side == "sell" {
+				makerSide, bestPrice = "buy", 101
+			}
+			ob := NewOrderbook("TATA", nil, nil, 0, 0)
+			for _, maker := range []Order{
+				{OrderID: "older", Side: makerSide, Price: 100, Quantity: 1},
+				{OrderID: "best", Side: makerSide, Price: bestPrice, Quantity: 1},
+				{OrderID: "newer", Side: makerSide, Price: 100, Quantity: 2},
+			} {
+				ob.AddOrder(&maker)
+			}
+			result := ob.AddOrder(&Order{Side: side, Price: 100, Quantity: 3})
+			var makerIDs []string
+			for _, fill := range result.Fills {
+				makerIDs = append(makerIDs, fill.MakerOrderID)
+			}
+			if !slices.Equal(makerIDs, []string{"best", "older", "newer"}) || result.ExecutedQty != 3 {
+				t.Fatalf("fills = %+v, executed = %v", result.Fills, result.ExecutedQty)
+			}
+			if order, ok := ob.removeOrder("newer"); !ok || order.Filled != 1 {
+				t.Fatalf("partially filled order = %+v, found = %v", order, ok)
+			}
+		})
+	}
+}
+
+func TestFilledLevelsIncludeRemovedPrices(t *testing.T) {
+	got := filledLevels([][2]string{{"101", "2"}}, []Fill{{Price: "100"}, {Price: "100"}, {Price: "101"}})
+	want := [][2]string{{"100", "0"}, {"101", "2"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("levels = %v, want %v", got, want)
+	}
+}
+
+func TestInvalidOrderLeavesStateUnchanged(t *testing.T) {
+	e := New(nil)
+	for _, price := range []string{"NaN", "Inf", "0", "-1", "1e308"} {
+		if _, err := e.createOrder(t.Context(), "TATA_INR", price, "2", "buy", "1"); err == nil {
+			t.Fatalf("accepted price %q", price)
+		}
+	}
+	if balance := e.balances["1"]["INR"]; balance.Available != 10_000_000 || balance.Locked != 0 {
+		t.Fatalf("balance changed: %+v", balance)
 	}
 }

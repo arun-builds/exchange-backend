@@ -19,32 +19,27 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Connect to TimescaleDB
-	log.Printf("Connecting to TimescaleDB at %s:%s (db: %s)...", cfg.DBHost, cfg.DBPort, cfg.DBName)
+	// The API degrades gracefully when the datastores are unavailable, so a
+	// failed connection is logged rather than fatal.
 	db, err := database.Connect(ctx, cfg.DatabaseURL)
 	if err != nil {
-		log.Printf("Warning: Database connection failed: %v", err)
-		log.Printf("Ensure TimescaleDB is running (e.g. 'docker compose up -d') and migrations applied.")
+		log.Printf("warning: database connection failed: %v", err)
 	} else {
 		defer db.Close()
-		log.Println("Connected to TimescaleDB successfully!")
+		log.Println("connected to TimescaleDB")
 	}
 
-	// Connect to Redis
-	log.Printf("Connecting to Redis at %s:%s...", cfg.RedisHost, cfg.RedisPort)
 	redisClient, err := redis.Connect(ctx, cfg.RedisURL)
 	if err != nil {
-		log.Printf("Warning: Redis connection failed: %v", err)
-		log.Printf("Ensure Redis is running (e.g. 'docker compose up -d').")
+		log.Printf("warning: redis connection failed: %v", err)
 	} else {
 		defer func() {
 			if err := redisClient.Close(); err != nil {
-				log.Printf("Error closing Redis client: %v", err)
+				log.Printf("error closing redis client: %v", err)
 			}
 		}()
-		log.Println("Connected to Redis successfully!")
+		log.Println("connected to Redis")
 	}
 
-	srv := api.New(cfg, db, redisClient)
-	srv.Run()
+	api.New(cfg, db, redisClient).Run()
 }

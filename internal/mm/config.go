@@ -1,3 +1,5 @@
+// Package mm implements a simple market-maker bot that quotes both sides of a
+// market through the HTTP API.
 package mm
 
 import (

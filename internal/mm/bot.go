@@ -8,6 +8,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -74,8 +75,8 @@ func (b *Bot) quoteOnce(ctx context.Context) error {
 
 	totalBids, totalAsks := countSides(orders)
 
-	cancelledBids := b.cancelBidsAbove(ctx, orders, refPrice)
-	cancelledAsks := b.cancelAsksBelow(ctx, orders, refPrice)
+	cancelledBids := b.cancelStaleQuotes(ctx, orders, "buy", refPrice, 0.1)
+	cancelledAsks := b.cancelStaleQuotes(ctx, orders, "sell", refPrice, 0.5)
 
 	// Top up to the target depth. Cancelled orders are already gone from
 	// the book, so top up against the remaining count.
@@ -101,9 +102,9 @@ func (b *Bot) quoteOnce(ctx context.Context) error {
 
 // fetchOpenOrders returns resting orders: GET /api/v1/order/open?userId=&market=.
 func (b *Bot) fetchOpenOrders(ctx context.Context) ([]OpenOrder, error) {
-	url := fmt.Sprintf("%s/api/v1/order/open?userId=%s&market=%s",
-		b.cfg.BaseURL, b.cfg.UserID, b.cfg.Market)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	query := url.Values{"userId": {b.cfg.UserID}, "market": {b.cfg.Market}}
+	endpoint := b.cfg.BaseURL + "/api/v1/order/open?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -171,54 +172,30 @@ func (b *Bot) cancelOrder(ctx context.Context, orderID string) error {
 	return nil
 }
 
-// cancelBidsAbove cancels bids priced above ref (plus 10% random churn),
-// concurrently. Returns the number of cancel requests issued.
-func (b *Bot) cancelBidsAbove(ctx context.Context, orders []OpenOrder, ref float64) int {
+func (b *Bot) cancelStaleQuotes(ctx context.Context, orders []OpenOrder, side string, ref, churn float64) int {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	count := 0
-	for _, o := range orders {
-		if o.Side == "buy" && (o.Price > ref || b.rng.Float64() < 0.1) {
-			wg.Add(1)
-			go func(orderID string) {
-				defer wg.Done()
-				if err := b.cancelOrder(ctx, orderID); err != nil {
-					log.Printf("[mm] cancel bid %s failed: %v", orderID, err)
-					return
-				}
-				mu.Lock()
-				count++
-				mu.Unlock()
-			}(o.OrderID)
+	cancelled := 0
+	for _, order := range orders {
+		if order.Side != side {
+			continue
 		}
+		crossesReference := (side == "buy" && order.Price > ref) || (side == "sell" && order.Price < ref)
+		if !crossesReference && b.rng.Float64() >= churn {
+			continue
+		}
+		wg.Go(func() {
+			if err := b.cancelOrder(ctx, order.OrderID); err != nil {
+				log.Printf("[mm] cancel %s %s failed: %v", side, order.OrderID, err)
+				return
+			}
+			mu.Lock()
+			cancelled++
+			mu.Unlock()
+		})
 	}
 	wg.Wait()
-	return count
-}
-
-// cancelAsksBelow cancels asks priced below ref (plus 50% random churn),
-// concurrently. Returns the number of cancel requests issued.
-func (b *Bot) cancelAsksBelow(ctx context.Context, orders []OpenOrder, ref float64) int {
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	count := 0
-	for _, o := range orders {
-		if o.Side == "sell" && (o.Price < ref || b.rng.Float64() < 0.5) {
-			wg.Add(1)
-			go func(orderID string) {
-				defer wg.Done()
-				if err := b.cancelOrder(ctx, orderID); err != nil {
-					log.Printf("[mm] cancel ask %s failed: %v", orderID, err)
-					return
-				}
-				mu.Lock()
-				count++
-				mu.Unlock()
-			}(o.OrderID)
-		}
-	}
-	wg.Wait()
-	return count
+	return cancelled
 }
 
 // countSides tallies resting bids and asks.

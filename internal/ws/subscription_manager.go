@@ -2,128 +2,97 @@ package ws
 
 import (
 	"context"
-	"log"
 	"sync"
 
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// SubscriptionManager tracks which users are subscribed to which Redis pub/sub
-// channels and ensures each channel has exactly one Redis subscription.
+// SubscriptionManager tracks which clients subscribe to which Redis pub/sub
+// channels and keeps exactly one Redis subscription per active channel.
 //
-// subscriptions[userId] = channels for that user;
-// reverseSubscriptions[channel] = users on that channel.
-//
-// When the first user subscribes to a channel, we SUBSCRIBE on Redis.
-// When the last user leaves a channel, we UNSUBSCRIBE from Redis.
+//	subscriptions[clientID] = channels for that client
+//	subscribers[channel]     = clients on that channel
+//	pubsubs[channel]         = live Redis subscription for that channel
 type SubscriptionManager struct {
 	mu      sync.RWMutex
 	client  *goredis.Client
-	userMgr *UserManager
+	clients *ClientManager
 
-	// subscriptions[userId] = list of channel names this user is subscribed to.
 	subscriptions map[string][]string
-	// reverseSubscriptions[channel] = list of userIds subscribed to this channel.
-	reverseSubscriptions map[string][]string
-	// pubsubs[channel] = live Redis PubSub for that channel.
-	pubsubs map[string]*goredis.PubSub
+	subscribers   map[string][]string
+	pubsubs       map[string]*goredis.PubSub
 }
 
 // NewSubscriptionManager creates a SubscriptionManager.
-// userMgr is wired in after construction to avoid a circular reference.
 func NewSubscriptionManager(client *goredis.Client) *SubscriptionManager {
 	return &SubscriptionManager{
-		client:               client,
-		subscriptions:        make(map[string][]string),
-		reverseSubscriptions: make(map[string][]string),
-		pubsubs:              make(map[string]*goredis.PubSub),
+		client:        client,
+		subscriptions: make(map[string][]string),
+		subscribers:   make(map[string][]string),
+		pubsubs:       make(map[string]*goredis.PubSub),
 	}
 }
 
-// SetUserManager wires in the UserManager (avoids circular constructor dep).
-func (sm *SubscriptionManager) SetUserManager(um *UserManager) {
-	sm.userMgr = um
-}
-
-// Subscribe adds userId to the given channel, subscribing to Redis if this is
-// the first subscriber.
-func (sm *SubscriptionManager) Subscribe(ctx context.Context, userID, channel string) {
+// Subscribe adds clientID to a channel, opening a Redis subscription when the
+// channel gets its first subscriber.
+func (sm *SubscriptionManager) Subscribe(ctx context.Context, clientID, channel string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	// Idempotency: skip if already subscribed.
-	for _, ch := range sm.subscriptions[userID] {
+	for _, ch := range sm.subscriptions[clientID] {
 		if ch == channel {
 			return
 		}
 	}
 
-	sm.subscriptions[userID] = append(sm.subscriptions[userID], channel)
-	sm.reverseSubscriptions[channel] = append(sm.reverseSubscriptions[channel], userID)
+	sm.subscriptions[clientID] = append(sm.subscriptions[clientID], channel)
+	sm.subscribers[channel] = append(sm.subscribers[channel], clientID)
 
-	// First subscriber for this channel → open a Redis subscription.
-	if len(sm.reverseSubscriptions[channel]) == 1 {
+	if len(sm.subscribers[channel]) == 1 {
 		sm.startRedisSubscription(ctx, channel)
 	}
 }
 
-// Unsubscribe removes userId from the given channel.
-func (sm *SubscriptionManager) Unsubscribe(ctx context.Context, userID, channel string) {
+// Unsubscribe removes clientID from a channel.
+func (sm *SubscriptionManager) Unsubscribe(clientID, channel string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	sm.unsubscribeLocked(ctx, userID, channel)
+	sm.unsubscribeLocked(clientID, channel)
 }
 
-func (sm *SubscriptionManager) unsubscribeLocked(ctx context.Context, userID, channel string) {
-	// Remove channel from user's list.
-	subs := sm.subscriptions[userID]
-	filtered := subs[:0]
-	for _, ch := range subs {
-		if ch != channel {
-			filtered = append(filtered, ch)
-		}
+func (sm *SubscriptionManager) unsubscribeLocked(clientID, channel string) {
+	channels := removeString(sm.subscriptions[clientID], channel)
+	if len(channels) == 0 {
+		delete(sm.subscriptions, clientID)
+	} else {
+		sm.subscriptions[clientID] = channels
 	}
-	sm.subscriptions[userID] = filtered
+	sm.subscribers[channel] = removeString(sm.subscribers[channel], clientID)
 
-	// Remove user from channel's list.
-	rev := sm.reverseSubscriptions[channel]
-	revFiltered := rev[:0]
-	for _, uid := range rev {
-		if uid != userID {
-			revFiltered = append(revFiltered, uid)
-		}
-	}
-	sm.reverseSubscriptions[channel] = revFiltered
-
-	// Last subscriber left → close the Redis subscription.
-	if len(sm.reverseSubscriptions[channel]) == 0 {
-		delete(sm.reverseSubscriptions, channel)
-		sm.stopRedisSubscription(ctx, channel)
+	if len(sm.subscribers[channel]) == 0 {
+		delete(sm.subscribers, channel)
+		sm.stopRedisSubscription(channel)
 	}
 }
 
-// UserLeft cleans up all subscriptions for a disconnected user.
-func (sm *SubscriptionManager) UserLeft(ctx context.Context, userID string) {
-	log.Printf("[ws] user left: %s", userID)
+// ClientLeft removes every subscription belonging to a disconnected client.
+func (sm *SubscriptionManager) ClientLeft(clientID string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 
-	channels := make([]string, len(sm.subscriptions[userID]))
-	copy(channels, sm.subscriptions[userID])
+	channels := sm.subscriptions[clientID]
+	delete(sm.subscriptions, clientID)
 	for _, ch := range channels {
-		sm.unsubscribeLocked(ctx, userID, ch)
+		sm.unsubscribeLocked(clientID, ch)
 	}
-	delete(sm.subscriptions, userID)
 }
 
-// GetSubscriptions returns the channel list for a user (for testing/debug).
-func (sm *SubscriptionManager) GetSubscriptions(userID string) []string {
+// Subscriptions returns the channel list for a client.
+func (sm *SubscriptionManager) Subscriptions(clientID string) []string {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
-	return append([]string{}, sm.subscriptions[userID]...)
+	return append([]string(nil), sm.subscriptions[clientID]...)
 }
-
-// ---- Redis pub/sub ---------------------------------------------------------
 
 // startRedisSubscription opens a goroutine-backed Redis SUBSCRIBE for channel.
 // Must be called with sm.mu held.
@@ -135,34 +104,44 @@ func (sm *SubscriptionManager) startRedisSubscription(ctx context.Context, chann
 	sm.pubsubs[channel] = ps
 
 	go func() {
-		ch := ps.Channel()
-		for msg := range ch {
-			sm.dispatch(channel, []byte(msg.Payload))
+		for msg := range ps.Channel() {
+			sm.dispatch(channel, ps, []byte(msg.Payload))
 		}
 	}()
 }
 
 // stopRedisSubscription closes the Redis subscription for channel.
 // Must be called with sm.mu held.
-func (sm *SubscriptionManager) stopRedisSubscription(_ context.Context, channel string) {
-	if sm.client == nil {
-		return
-	}
+func (sm *SubscriptionManager) stopRedisSubscription(channel string) {
 	if ps, ok := sm.pubsubs[channel]; ok {
 		_ = ps.Close()
 		delete(sm.pubsubs, channel)
 	}
 }
 
-// dispatch fans a Redis message out to every subscribed user.
-func (sm *SubscriptionManager) dispatch(channel string, payload []byte) {
+// dispatch forwards a Redis message to every client subscribed to the channel.
+func (sm *SubscriptionManager) dispatch(channel string, subscription *goredis.PubSub, payload []byte) {
 	sm.mu.RLock()
-	userIDs := append([]string{}, sm.reverseSubscriptions[channel]...)
+	if sm.pubsubs[channel] != subscription {
+		sm.mu.RUnlock()
+		return
+	}
+	clientIDs := append([]string(nil), sm.subscribers[channel]...)
 	sm.mu.RUnlock()
 
-	for _, uid := range userIDs {
-		if u := sm.userMgr.GetUser(uid); u != nil {
-			u.Emit(payload)
+	for _, id := range clientIDs {
+		if c := sm.clients.Get(id); c != nil {
+			c.Emit(payload)
 		}
 	}
+}
+
+func removeString(values []string, target string) []string {
+	out := values[:0]
+	for _, v := range values {
+		if v != target {
+			out = append(out, v)
+		}
+	}
+	return out
 }

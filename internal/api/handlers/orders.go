@@ -6,10 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"exchange/internal/api/engine"
+	"exchange/internal/engineclient"
 )
-
-// Order routes: POST /api/v1/order, DELETE /api/v1/order, GET /api/v1/order/open.
 
 // CreateOrderRequest is the payload for POST /api/v1/order.
 type CreateOrderRequest struct {
@@ -35,14 +33,9 @@ func (h *Handler) HandleCreateOrder(c *gin.Context) {
 		WriteError(c, http.StatusBadRequest, `side must be "buy" or "sell"`)
 		return
 	}
-	if h.Engine == nil || !h.Engine.Available() {
-		WriteError(c, http.StatusServiceUnavailable, "order engine unavailable")
-		return
-	}
-
-	msgType, payload, err := h.Engine.SendAndAwait(c.Request.Context(), engine.MessageToEngine{
-		Type: engine.CreateOrder,
-		Data: engine.CreateOrderData{
+	h.forwardEngineRequest(c, engineclient.Request{
+		Type: engineclient.CreateOrder,
+		Data: engineclient.CreateOrderData{
 			Market:   req.Market,
 			Price:    req.Price,
 			Quantity: req.Quantity,
@@ -50,16 +43,6 @@ func (h *Handler) HandleCreateOrder(c *gin.Context) {
 			UserID:   req.UserID,
 		},
 	})
-	if err != nil {
-		WriteError(c, http.StatusGatewayTimeout, err.Error())
-		return
-	}
-	if msgType == engine.MsgError {
-		writeEngineError(c, payload)
-		return
-	}
-
-	c.Data(http.StatusOK, "application/json", payloadOrEmpty(payload))
 }
 
 // CancelOrderRequest is the payload for DELETE /api/v1/order.
@@ -79,28 +62,13 @@ func (h *Handler) HandleCancelOrder(c *gin.Context) {
 		WriteError(c, http.StatusBadRequest, "orderId and market are required")
 		return
 	}
-	if h.Engine == nil || !h.Engine.Available() {
-		WriteError(c, http.StatusServiceUnavailable, "order engine unavailable")
-		return
-	}
-
-	msgType, payload, err := h.Engine.SendAndAwait(c.Request.Context(), engine.MessageToEngine{
-		Type: engine.CancelOrder,
-		Data: engine.CancelOrderData{
+	h.forwardEngineRequest(c, engineclient.Request{
+		Type: engineclient.CancelOrder,
+		Data: engineclient.CancelOrderData{
 			OrderID: req.OrderID,
 			Market:  req.Market,
 		},
 	})
-	if err != nil {
-		WriteError(c, http.StatusGatewayTimeout, err.Error())
-		return
-	}
-	if msgType == engine.MsgError {
-		writeEngineError(c, payload)
-		return
-	}
-
-	c.Data(http.StatusOK, "application/json", payloadOrEmpty(payload))
 }
 
 // HandleGetOpenOrders handles GET /api/v1/order/open?userId=&market=.
@@ -111,43 +79,39 @@ func (h *Handler) HandleGetOpenOrders(c *gin.Context) {
 		WriteError(c, http.StatusBadRequest, "userId and market query parameters are required")
 		return
 	}
-	if h.Engine == nil || !h.Engine.Available() {
-		WriteError(c, http.StatusServiceUnavailable, "order engine unavailable")
-		return
-	}
-
-	msgType, payload, err := h.Engine.SendAndAwait(c.Request.Context(), engine.MessageToEngine{
-		Type: engine.GetOpenOrders,
-		Data: engine.GetOpenOrdersData{
+	h.forwardEngineRequest(c, engineclient.Request{
+		Type: engineclient.GetOpenOrders,
+		Data: engineclient.GetOpenOrdersData{
 			UserID: userID,
 			Market: market,
 		},
 	})
+}
+
+func (h *Handler) forwardEngineRequest(c *gin.Context, request engineclient.Request) {
+	if !h.Engine.Available() {
+		WriteError(c, http.StatusServiceUnavailable, "order engine unavailable")
+		return
+	}
+
+	msgType, payload, err := h.Engine.SendAndAwait(c.Request.Context(), request)
 	if err != nil {
 		WriteError(c, http.StatusGatewayTimeout, err.Error())
 		return
 	}
-	if msgType == engine.MsgError {
+	if msgType == engineclient.MsgError {
 		writeEngineError(c, payload)
 		return
 	}
-
-	c.Data(http.StatusOK, "application/json", payloadOrEmpty(payload))
+	c.Data(http.StatusOK, "application/json", payload)
 }
 
 // writeEngineError maps an engine ERROR payload to HTTP 400.
 func writeEngineError(c *gin.Context, payload json.RawMessage) {
-	var e engine.ErrorPayload
+	var e engineclient.ErrorPayload
 	if err := json.Unmarshal(payload, &e); err != nil || e.Message == "" {
 		WriteError(c, http.StatusBadRequest, "order engine rejected the request")
 		return
 	}
 	WriteError(c, http.StatusBadRequest, e.Message)
-}
-
-func payloadOrEmpty(p json.RawMessage) []byte {
-	if len(p) == 0 {
-		return []byte(`{}`)
-	}
-	return p
 }

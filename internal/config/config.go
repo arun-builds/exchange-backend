@@ -1,3 +1,5 @@
+// Package config loads application configuration from environment variables and
+// an optional .env file.
 package config
 
 import (
@@ -11,6 +13,7 @@ import (
 type Config struct {
 	AppPort       string
 	AppEnv        string
+	WSPort        string
 	DatabaseURL   string
 	DBHost        string
 	DBPort        string
@@ -35,6 +38,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		AppPort:       getEnv("APP_PORT", "8080"),
 		AppEnv:        getEnv("APP_ENV", "development"),
+		WSPort:        getEnv("WS_PORT", "3001"),
 		DBHost:        getEnv("DB_HOST", "localhost"),
 		DBPort:        getEnv("DB_PORT", "5432"),
 		DBUser:        getEnv("DB_USER", "postgres"),

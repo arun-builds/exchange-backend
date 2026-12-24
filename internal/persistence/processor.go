@@ -1,4 +1,6 @@
-package dbprocessor
+// Package persistence consumes matching-engine trade events and writes them to
+// TimescaleDB, and keeps the kline materialized views fresh.
+package persistence
 
 import (
 	"context"
@@ -16,11 +18,13 @@ import (
 	"exchange/internal/redis"
 )
 
-// Processor pops messages off the "db_processor" Redis list and persists
-// TRADE_ADDED prints into trade_prices.
-//
-// It uses blocking BRPOP with a timeout instead of a hot spin loop, and
-// skips malformed messages with a log line instead of crashing.
+const (
+	queueName  = "db_processor"
+	popTimeout = 5 * time.Second
+)
+
+// Processor consumes trade events from the db_processor Redis queue and
+// persists them to TimescaleDB.
 type Processor struct {
 	db    *database.DB
 	redis *redis.RedisClient
@@ -31,43 +35,35 @@ func NewProcessor(db *database.DB, redisClient *redis.RedisClient) *Processor {
 	return &Processor{db: db, redis: redisClient}
 }
 
-// Run loops until ctx is cancelled, processing one queue item at a time.
+// Run consumes queue items until ctx is cancelled.
 func (p *Processor) Run(ctx context.Context) {
-	log.Println("db processor listening on queue: db_processor")
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("db processor stopped")
-			return
-		default:
-		}
+	log.Printf("[db] processor listening on queue: %s", queueName)
 
-		if err := p.popAndProcess(ctx); err != nil {
-			// BRPOP timeouts (empty queue) are normal; anything else is logged.
+	for ctx.Err() == nil {
+		if err := p.consumeOne(ctx); err != nil {
 			if ctx.Err() != nil {
-				log.Println("db processor stopped")
 				return
 			}
-			log.Printf("db processor: %v", err)
+			log.Printf("[db] processor: %v", err)
 		}
 	}
 }
 
-func (p *Processor) popAndProcess(ctx context.Context) error {
-	res, err := p.redis.Client.BRPop(ctx, 5*time.Second, "db_processor").Result()
+func (p *Processor) consumeOne(ctx context.Context) error {
+	result, err := p.redis.Client.BRPop(ctx, popTimeout, queueName).Result()
 	if err != nil {
 		if errors.Is(err, goredis.Nil) {
-			return nil // empty queue, timed out waiting
+			return nil // queue empty; BRPOP timed out
 		}
 		return err
 	}
-	if len(res) != 2 {
+	if len(result) != 2 {
 		return nil
 	}
 
-	var msg DbMessage
-	if err := json.Unmarshal([]byte(res[1]), &msg); err != nil {
-		log.Printf("db processor: skipping malformed message: %v", err)
+	var msg DBMessage
+	if err := json.Unmarshal([]byte(result[1]), &msg); err != nil {
+		log.Printf("[db] processor: skipping malformed message: %v", err)
 		return nil
 	}
 
@@ -75,10 +71,9 @@ func (p *Processor) popAndProcess(ctx context.Context) error {
 	case TradeAdded:
 		return p.handleTradeAdded(ctx, msg.Data)
 	case OrderUpdate:
-		// ORDER_UPDATE is ignored by the processor.
-		return nil
+		return nil // not persisted by this processor
 	default:
-		log.Printf("db processor: unknown message type %q, skipping", msg.Type)
+		log.Printf("[db] processor: unknown message type %q, skipping", msg.Type)
 		return nil
 	}
 }
@@ -86,22 +81,21 @@ func (p *Processor) popAndProcess(ctx context.Context) error {
 func (p *Processor) handleTradeAdded(ctx context.Context, raw json.RawMessage) error {
 	var data TradeAddedData
 	if err := json.Unmarshal(raw, &data); err != nil {
-		log.Printf("db processor: skipping malformed TRADE_ADDED: %v", err)
+		log.Printf("[db] processor: skipping malformed TRADE_ADDED: %v", err)
 		return nil
 	}
 
 	price, err := strconv.ParseFloat(data.Price, 64)
 	if err != nil {
-		log.Printf("db processor: skipping TRADE_ADDED with bad price %q: %v", data.Price, err)
+		log.Printf("[db] processor: skipping TRADE_ADDED with bad price %q: %v", data.Price, err)
 		return nil
 	}
 	quantity, err := strconv.ParseFloat(data.Quantity, 64)
 	if err != nil {
-		log.Printf("db processor: skipping TRADE_ADDED with bad quantity %q: %v", data.Quantity, err)
+		log.Printf("[db] processor: skipping TRADE_ADDED with bad quantity %q: %v", data.Quantity, err)
 		return nil
 	}
 
-	log.Printf("db processor: adding trade %s price=%s market=%s", data.ID, data.Price, data.Market)
 	return p.db.Queries.InsertTradePrice(ctx, sqlcdb.InsertTradePriceParams{
 		Time:   pgtype.Timestamptz{Time: time.UnixMilli(data.Timestamp).UTC(), Valid: true},
 		Price:  pgtype.Float8{Float64: price, Valid: true},

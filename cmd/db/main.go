@@ -5,16 +5,20 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"exchange/internal/config"
 	"exchange/internal/database"
-	"exchange/internal/dbprocessor"
+	"exchange/internal/persistence"
 	"exchange/internal/redis"
 )
 
-// db service: trade persistence + kline view refresher.
+const viewRefreshInterval = 10 * time.Second
+
+// The db service consumes trade events from Redis, persists them to
+// TimescaleDB, and keeps the kline materialized views fresh.
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -29,7 +33,6 @@ func main() {
 		log.Fatalf("failed to connect to database: %v", err)
 	}
 	defer db.Close()
-	log.Println("db service: connected to TimescaleDB")
 
 	redisClient, err := redis.Connect(ctx, cfg.RedisURL)
 	if err != nil {
@@ -40,15 +43,16 @@ func main() {
 			log.Printf("error closing redis client: %v", err)
 		}
 	}()
-	log.Println("db service: connected to Redis")
 
-	processor := dbprocessor.NewProcessor(db, redisClient)
-	cron := dbprocessor.NewCron(db)
+	processor := persistence.NewProcessor(db, redisClient)
+	refresher := persistence.NewViewRefresher(db)
 
-	go processor.Run(ctx)
-	go cron.Run(ctx, 10*time.Second)
+	var workers sync.WaitGroup
+	workers.Go(func() { processor.Run(ctx) })
+	workers.Go(func() { refresher.Run(ctx, viewRefreshInterval) })
 
-	log.Println("db service running (processor + 10s view refresh)")
+	log.Printf("[db] service running (trade processor + %s view refresh)", viewRefreshInterval)
 	<-ctx.Done()
-	log.Println("db service stopped")
+	workers.Wait()
+	log.Println("[db] service stopped")
 }

@@ -1,3 +1,4 @@
+// Package redis provides a small connection helper around the go-redis client.
 package redis
 
 import (
