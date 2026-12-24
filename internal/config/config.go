@@ -11,21 +11,23 @@ import (
 )
 
 type Config struct {
-	AppPort       string
-	AppEnv        string
-	WSPort        string
-	DatabaseURL   string
-	DBHost        string
-	DBPort        string
-	DBUser        string
-	DBPassword    string
-	DBName        string
-	DBSSLMode     string
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-	RedisURL      string
+	AppPort           string
+	AppEnv            string
+	WSPort            string
+	EngineMetricsPort string
+	DBMetricsPort     string
+	DatabaseURL       string
+	DBHost            string
+	DBPort            string
+	DBUser            string
+	DBPassword        string
+	DBName            string
+	DBSSLMode         string
+	RedisHost         string
+	RedisPort         string
+	RedisPassword     string
+	RedisDB           int
+	RedisURL          string
 }
 
 // Load reads configuration from environment variables and an optional .env file.
@@ -36,19 +38,21 @@ func Load() (*Config, error) {
 	redisDB, _ := strconv.Atoi(getEnv("REDIS_DB", "0"))
 
 	cfg := &Config{
-		AppPort:       getEnv("APP_PORT", "8080"),
-		AppEnv:        getEnv("APP_ENV", "development"),
-		WSPort:        getEnv("WS_PORT", "3001"),
-		DBHost:        getEnv("DB_HOST", "localhost"),
-		DBPort:        getEnv("DB_PORT", "5432"),
-		DBUser:        getEnv("DB_USER", "postgres"),
-		DBPassword:    getEnv("DB_PASSWORD", "postgres"),
-		DBName:        getEnv("DB_NAME", "exchange"),
-		DBSSLMode:     getEnv("DB_SSLMODE", "disable"),
-		RedisHost:     getEnv("REDIS_HOST", "localhost"),
-		RedisPort:     getEnv("REDIS_PORT", "6379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       redisDB,
+		AppPort:           getEnv("APP_PORT", "8080"),
+		AppEnv:            getEnv("APP_ENV", "development"),
+		WSPort:            getEnv("WS_PORT", "3001"),
+		EngineMetricsPort: getEnv("ENGINE_METRICS_PORT", "9101"),
+		DBMetricsPort:     getEnv("DB_METRICS_PORT", "9102"),
+		DBHost:            getEnv("DB_HOST", "localhost"),
+		DBPort:            getEnv("DB_PORT", "5432"),
+		DBUser:            getEnv("DB_USER", "postgres"),
+		DBPassword:        getEnv("DB_PASSWORD", "postgres"),
+		DBName:            getEnv("DB_NAME", "exchange"),
+		DBSSLMode:         getEnv("DB_SSLMODE", "disable"),
+		RedisHost:         getEnv("REDIS_HOST", "localhost"),
+		RedisPort:         getEnv("REDIS_PORT", "6379"),
+		RedisPassword:     os.Getenv("REDIS_PASSWORD"),
+		RedisDB:           redisDB,
 	}
 
 	cfg.DatabaseURL = os.Getenv("DB_URL")

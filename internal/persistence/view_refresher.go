@@ -25,7 +25,9 @@ func NewViewRefresher(db *database.DB) *ViewRefresher {
 // Refresh runs a REFRESH MATERIALIZED VIEW for every kline view.
 func (r *ViewRefresher) Refresh(ctx context.Context) error {
 	for _, view := range klineViews {
-		if _, err := r.db.Pool.Exec(ctx, "REFRESH MATERIALIZED VIEW "+view); err != nil {
+		_, err := r.db.Pool.Exec(ctx, "REFRESH MATERIALIZED VIEW "+view)
+		viewRefreshes.WithLabelValues(view, resultLabel(err)).Inc()
+		if err != nil {
 			return err
 		}
 	}

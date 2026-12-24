@@ -50,6 +50,9 @@ func (e *Engine) createOrder(ctx context.Context, market, priceStr, quantityStr,
 
 	result := ob.AddOrder(order)
 	e.updateBalance(userID, baseAsset, quoteAsset, side, result.Fills, price)
+	fillsCreated.Add(float64(len(result.Fills)))
+	matchedVolume.WithLabelValues(ob.Ticker()).Add(result.ExecutedQty)
+	publishBookSize(ob)
 	e.persistTrades(ctx, result.Fills, market, side)
 	e.persistOrderUpdates(ctx, order, result.ExecutedQty, result.Fills, market)
 	e.publishTradeEvents(ctx, result.Fills, side, market)
@@ -83,6 +86,7 @@ func (e *Engine) cancelOrder(ctx context.Context, orderID, market, clientID stri
 	remaining := order.Quantity - order.Filled
 	asset, reserved := orderReserve(ob.BaseAsset, ob.QuoteAsset, order.Side, order.Price, remaining)
 	e.getOrCreateBalance(order.UserID).adjust(asset, reserved, -reserved)
+	publishBookSize(ob)
 	e.publishDepthAtPrice(ctx, floatToStr(order.Price), market)
 
 	e.redis.SendToAPI(ctx, clientID, ToAPIMessage{

@@ -3,7 +3,10 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -15,13 +18,19 @@ const (
 	maxCommandSize = 64 << 10
 )
 
+var slowClientDisconnects = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "exchange_ws_slow_client_disconnects_total",
+	Help: "Connections closed after their outbound queues filled.",
+})
+
 type Client struct {
-	id       string
-	conn     *websocket.Conn
-	outbound chan []byte
-	done     chan struct{}
-	subMgr   *SubscriptionManager
-	onClose  func()
+	id        string
+	conn      *websocket.Conn
+	outbound  chan []byte
+	done      chan struct{}
+	subMgr    *SubscriptionManager
+	onClose   func()
+	slowClose sync.Once
 }
 
 func (c *Client) ID() string {
@@ -34,7 +43,10 @@ func (c *Client) Emit(payload []byte) {
 	case c.outbound <- payload:
 	default:
 		// A client that falls behind must reconnect and reload its depth snapshot.
-		_ = c.conn.Close()
+		c.slowClose.Do(func() {
+			slowClientDisconnects.Inc()
+			_ = c.conn.Close()
+		})
 	}
 }
 

@@ -17,7 +17,7 @@ help: ## Show this help message
 
 ## Docker
 
-up: ## Start TimescaleDB and Redis in the background
+up: ## Start TimescaleDB, Redis, Prometheus, and Grafana
 	docker compose up -d
 
 down: ## Stop containers

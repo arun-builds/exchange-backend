@@ -11,6 +11,7 @@ import (
 
 	"exchange/internal/config"
 	"exchange/internal/engine"
+	"exchange/internal/metrics"
 	"exchange/internal/redis"
 )
 
@@ -30,6 +31,12 @@ func main() {
 		log.Fatalf("[engine] redis connect failed: %v", err)
 	}
 	defer func() { _ = rc.Close() }()
+
+	stopMetrics, err := metrics.Listen(":" + cfg.EngineMetricsPort)
+	if err != nil {
+		log.Fatalf("[engine] metrics listener: %v", err)
+	}
+	defer stopMetrics()
 
 	rm := engine.NewRedisManager(rc.Client)
 	eng := newEngine(rm)

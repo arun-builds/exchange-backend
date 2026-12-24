@@ -110,7 +110,8 @@ persistence and fan-out to scale independently.
 │   ├── migrations/           # Goose SQL migrations
 │   └── queries/              # SQL consumed by sqlc
 │
-├── docker-compose.yml        # TimescaleDB + Redis
+├── monitoring/                # Prometheus scrape config and Grafana dashboard
+├── docker-compose.yml        # Datastores and monitoring
 ├── Makefile
 ├── sqlc.yaml
 └── .env.example
@@ -127,6 +128,7 @@ persistence and fan-out to scale independently.
 - **Redis** — command queues and pub/sub fan-out
 - **Gorilla WebSocket** — market data streaming
 - **Goose** — database migrations
+- **Prometheus / Grafana** — service metrics and dashboards
 
 ---
 
@@ -136,7 +138,7 @@ persistence and fan-out to scale independently.
 
 ```bash
 cp .env.example .env
-make up          # TimescaleDB + Redis
+make up          # TimescaleDB, Redis, Prometheus, and Grafana
 make ps          # verify they are healthy
 ```
 
@@ -169,6 +171,57 @@ Start the market maker:
 
 ```bash
 make run-mm
+```
+
+---
+
+## Metrics and dashboards
+
+`make up` starts [Prometheus](http://localhost:9090/targets) and
+[Grafana](http://localhost:3000/d/exchange-overview/exchange-overview). After
+starting the four Go services above, run `make feed` to generate requests and
+trades, or run `make feed-watch` for continuous demo activity. These orders use
+simulated participants and go through matching and persistence. Sign in to Grafana with `admin` / `admin` on a fresh local setup, or set
+`GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` in `.env` before the first
+startup. The **Exchange Overview** dashboard and Prometheus data source are
+provisioned automatically.
+
+Prometheus scrapes these host endpoints every five seconds. If you change
+`APP_PORT`, `WS_PORT`, `ENGINE_METRICS_PORT`, or `DB_METRICS_PORT`, update the
+matching target in [monitoring/prometheus.yml](monitoring/prometheus.yml) and run
+`docker compose restart prometheus`. `PROMETHEUS_PORT` and `GRAFANA_PORT` change the
+local UI ports.
+
+| Service | Metrics endpoint |
+|---|---|
+| HTTP API | `http://localhost:8080/metrics` |
+| Matching engine | `http://localhost:9101/metrics` |
+| Persistence worker | `http://localhost:9102/metrics` |
+| WebSocket gateway | `http://localhost:3001/metrics` |
+
+| Metric | Type | Labels | Measures |
+|---|---|---|---|
+| `exchange_http_requests_total` | Counter | `method`, `route`, `status` | Completed API requests using route templates |
+| `exchange_http_request_duration_seconds` | Histogram | `method`, `route` | End-to-end API handling time |
+| `exchange_engine_command_duration_seconds` | Histogram | `command` | Engine command handling time including event and reply publication |
+| `exchange_engine_fills_total` | Counter | | Matched trades, one per fill |
+| `exchange_engine_order_requests_total` | Counter | `action`, `outcome` | Create and cancel requests accepted or rejected by the matching engine |
+| `exchange_engine_resting_orders` | Gauge | `market`, `side` | Open resting orders, excluding fully filled and cancelled orders |
+| `exchange_engine_matched_base_quantity_total` | Counter | `market` | Executed trade volume in units of the base asset |
+| `exchange_persistence_trade_writes_total` | Counter | `result` | Trade insert attempts by success or error |
+| `exchange_persistence_view_refreshes_total` | Counter | `view`, `result` | Kline view refresh attempts |
+| `exchange_ws_connections` | Gauge | | Active WebSocket clients |
+| `exchange_ws_slow_client_disconnects_total` | Counter | | WebSocket clients disconnected when their outbound queue filled |
+
+Each service also exposes `go_*` and `process_*` metrics. Prometheus adds
+`up{job=...}` to show whether each service is being scraped successfully.
+
+For example, query the API's p95 latency in seconds by route:
+
+```promql
+histogram_quantile(0.95,
+  sum by (le, method, route) (rate(exchange_http_request_duration_seconds_bucket[1m]))
+)
 ```
 
 ---

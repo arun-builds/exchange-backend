@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"exchange/internal/api/handlers"
 	"exchange/internal/api/routes"
@@ -36,7 +37,8 @@ func New(cfg *config.Config, db *database.DB, redisClient *redis.RedisClient) *S
 	}
 
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery(), corsMiddleware())
+	router.Use(gin.Logger(), recordHTTPMetrics, gin.Recovery(), corsMiddleware())
+	router.GET("/metrics", gin.WrapH(promhttp.Handler()))
 	routes.Register(router, handlers.New(cfg, db, redisClient))
 
 	return &Server{

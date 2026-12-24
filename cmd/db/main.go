@@ -11,6 +11,7 @@ import (
 
 	"exchange/internal/config"
 	"exchange/internal/database"
+	"exchange/internal/metrics"
 	"exchange/internal/persistence"
 	"exchange/internal/redis"
 )
@@ -43,6 +44,12 @@ func main() {
 			log.Printf("error closing redis client: %v", err)
 		}
 	}()
+
+	stopMetrics, err := metrics.Listen(":" + cfg.DBMetricsPort)
+	if err != nil {
+		log.Fatalf("[db] metrics listener: %v", err)
+	}
+	defer stopMetrics()
 
 	processor := persistence.NewProcessor(db, redisClient)
 	refresher := persistence.NewViewRefresher(db)
